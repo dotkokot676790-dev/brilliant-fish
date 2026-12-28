@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>БриллиантФиш</title>
+<meta name="claude:search" content="Шахматный бот, против которого можно играть: в дебюте он ходит логично, а потом ищет жертвы фигур и отмечает их знаком !!. Бирюзовый акцент и доска на весь экран телефона.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#eef3f4;--ink:#10262b;--gem:#0f9e99;--l:#d5e4e4;--d:#6b959a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1d21;--ink:#e3f0f0;--gem:#35d0c6;--l:#9fbcbe;--d:#47727a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1d21;--ink:#e3f0f0;--gem:#35d0c6;--l:#9fbcbe;--d:#47727a;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:14px}
+h1{margin:0 0 8px;font:700 30px Georgia,serif}
+#b{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1}
+#b button{border:0;padding:0;min-width:0;min-height:0;font-size:min(10vw,48px);line-height:1;background:var(--l);position:relative;cursor:pointer}
+#b button.d{background:var(--d)}
+#b .w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000}
+#b .k{color:#111}
+#b .sel,#b .last{box-shadow:inset 0 0 0 4px var(--gem)}
+#b .dot::after{content:"";position:absolute;inset:38%;border-radius:50%;background:var(--gem)}
+#s{min-height:3em;margin:10px 0;font-weight:600}
+.act{font:inherit;padding:10px 14px;margin:0 6px 8px 0;border:2px solid var(--gem);background:none;color:inherit;border-radius:6px}
+#m{overflow-wrap:anywhere}
+b{color:var(--gem)}
+</style>
+</head>
+<body>
+<main>
+<h1>БриллиантФиш</h1>
+<div id="b"></div>
+<p id="s" aria-live="polite"></p>
+<button class="act" id="nw">Играть белыми</button><button class="act" id="nb">Играть чёрными</button>
+<p id="m"></p>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script>
+const V={p:100,n:320,b:330,r:500,q:900,k:0},G={p:'♟\uFE0E',n:'♞',b:'♝',r:'♜',q:'♛',k:'♚'};
+let g,me,sel,last,log,run=0,busy;
+const $=id=>document.getElementById(id);
+const name=(f,r)=>'abcdefgh'[f]+(8-r);
+
+function evaluate(){
+  const B=g.board();let s=0,k={};
+  B.forEach((row,r)=>row.forEach((p,f)=>{if(p&&p.type=='k')k[p.color]=[r,f]}));
+  B.forEach((row,r)=>row.forEach((p,f)=>{
+    if(!p)return;
+    let v=V[p.type];
+    const c=7-Math.abs(r-3.5)-Math.abs(f-3.5);
+    if(p.type=='n'||p.type=='b')v+=c*7;
+    if(p.type=='p')v+=c*4+(p.color=='w'?6-r:r-1)*5;
+    if(p.type!='k'&&p.type!='p'){
+      const e=k[p.color=='w'?'b':'w'];
+      v+=(7-Math.max(Math.abs(r-e[0]),Math.abs(f-e[1])))*4;
+    }
+    if(p.type=='k')v-=c*6;
+    s+=p.color=='w'?v:-v;
+  }));
+  return g.turn()=='w'?s:-s;
+}
+const order=ms=>ms.sort((a,b)=>score(b)-score(a));
+const score=m=>(m.captured?10*V[m.captured]-V[m.piece]/10:0)+(m.san.includes('+')?50:0);
+
+function quiet(a,b,d){
+  const e=evaluate();
+  if(d==0||e>=b)return e;
+  if(e>a)a=e;
+  for(const m of order(g.moves({verbose:true}).filter(m=>m.captured))){
+    g.move(m);const s=-quiet(-b,-a,d-1);g.undo();
+    if(s>=b)return s;
+    if(s>a)a=s;
+  }
+  return a;
+}
+function search(d,a,b,ply){
+  const ms=g.moves({verbose:true});
+  if(!ms.length)return g.in_check()?-100000+ply:0;
+  if(d==0)return quiet(a,b,3);
+  for(const m of order(ms)){
+    g.move(m);const s=-search(d-1,-b,-a,ply+1);g.undo();
+    if(s>=b)return s;
+    if(s>a)a=s;
+  }
+  return a;
+}
+/* что выигрывает сторона, чей ход, разменом на клетке */
+function see(sq){
+  const c=g.moves({verbose:true}).filter(m=>m.to==sq&&m.captured).sort((a,b)=>(V[a.piece]||2000)-(V[b.piece]||2000));
+  if(!c.length)return 0;
+  g.move(c[0]);const v=V[c[0].captured]-see(sq);g.undo();
+  return Math.max(0,v);
+}
+/* сколько материала бот отдаёт этим ходом */
+function sacrifice(m){
+  const got=m.captured?V[m.captured]:0;
+  g.move(m);
+  let worst=0;
+  const seen=new Set();
+  for(const r of g.moves({verbose:true}))
+    if(r.captured&&!seen.has(r.to)){seen.add(r.to);worst=Math.max(worst,see(r.to))}
+  g.undo();
+  return worst-got;
+}
+
+function think(){
+  const opening=log.length<14;
+  const list=[];let best=-1e9;
+  for(const m of order(g.moves({verbose:true}))){
+    g.move(m);
+    const s=-search(2,-1e9,-(best-260),1);
+    g.undo();
+    if(s>best)best=s;
+    let bonus=0;
+    if(opening){
+      if(['e4','d4','e5','d5','Nf3','Nc3','Nf6','Nc6','Bc4','Bb5','Bf4','Bc5','O-O','c4'].includes(m.san))bonus=35;
+      if((m.piece=='q'||m.piece=='k'&&!m.san.startsWith('O')))bonus=-40;
+    }
+    list.push({m,s,bonus});
+  }
+  list.sort((a,b)=>b.s+b.bonus-a.s-a.bonus);
+  if(!opening&&best<90000){
+    const gems=list.filter(x=>x.s>=best-220&&x.s>-250)
+      .map(x=>({...x,sac:sacrifice(x.m)}))
+      .filter(x=>x.sac>=180)
+      .sort((a,b)=>b.sac+b.s-a.sac-a.s);
+    if(gems.length)return {m:gems[0].m,gem:true};
+  }
+  return {m:list[0].m,gem:false};
+}
+
+function draw(){
+  const B=g.board(),el=$('b');el.innerHTML='';
+  const tg=sel?g.moves({square:sel,verbose:true}).map(m=>m.to):[];
+  for(let i=0;i<64;i++){
+    const j=me=='w'?i:63-i,r=j>>3,f=j%8,sq=name(f,r),p=B[r][f];
+    const x=document.createElement('button');
+    x.className=[(r+f)%2?'d':'',p?(p.color=='w'?'w':'k'):'',sq==sel?'sel':'',last&&(last.from==sq||last.to==sq)?'last':'',tg.includes(sq)?'dot':''].join(' ');
+    x.textContent=p?G[p.type]:'';
+    x.setAttribute('aria-label',sq+(p?' '+p.color+p.type:''));
+    x.onclick=()=>tap(sq);
+    el.appendChild(x);
+  }
+  $('m').innerHTML=log.map((t,i)=>(i%2?'':(i/2+1)+'. ')+(t.endsWith('!!')?'<b>'+t+'</b>':t)).join(' ');
+}
+function status(t){
+  if(g.in_checkmate())t=g.turn()==me?'Мат. Бот победил.':'Мат. Вы победили!';
+  else if(g.game_over())t='Ничья.';
+  $('s').textContent=t;
+}
+function tap(sq){
+  if(busy||g.turn()!=me||g.game_over())return;
+  const m=sel&&g.move({from:sel,to:sq,promotion:'q'});
+  if(m){sel=null;last=m;log.push(m.san);draw();bot();return}
+  const p=g.get(sq);sel=p&&p.color==me?sq:null;draw();
+}
+function bot(){
+  if(g.game_over()){status('');return}
+  busy=true;status('Бот думает…');
+  const id=run;
+  setTimeout(()=>{
+    if(id!=run)return;
+    const r=think();last=g.move(r.m);
+    log.push(last.san+(r.gem?'!!':''));
+    busy=false;draw();
+    status(r.gem?'Жертва!! Подумайте, прежде чем брать.':'Ваш ход.');
+  },60);
+}
+function start(c){
+  run++;g=new Chess();me=c;sel=last=null;log=[];busy=false;draw();
+  if(c=='b')bot();else status('Ваш ход.');
+}
+$('nw').onclick=()=>start('w');
+$('nb').onclick=()=>start('b');
+if(window.Chess)start('w');else $('s').textContent='Не загрузилась шахматная библиотека. Обновите страницу.';
+</script>
+</body>
+</html>
